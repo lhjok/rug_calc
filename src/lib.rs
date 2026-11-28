@@ -92,10 +92,9 @@ use std::fmt::{
     Display, Formatter,
     Result as FmtResult,
 };
-use rug::ops::Pow;
 use rug::float::Constant;
 use rug::{ Assign, Float };
-use rug::ops::NegAssign;
+use rug::ops::{ Pow, NegAssign };
 use phf::phf_map;
 use phf::Map;
 
@@ -440,7 +439,7 @@ trait FloatExt {
     fn accuracy(self, max_val: Option<&Float>) -> Result<Float, CalcError>;
     /// Converts the arbitrary-precision float to a rounded string representation.
     /// Supports custom precision up to 10000 decimal places.
-    fn to_round(&self, digits: Option<usize>) -> Result<String, CalcError>;
+    fn to_round(&self, digits: Option<u32>) -> Result<String, CalcError>;
 }
 
 /// Extension trait for `String` to facilitate raw data parsing and formatting.
@@ -450,7 +449,7 @@ trait StringExt {
     /// Formats a float string into a fixed-point representation without trailing zeros.
     fn to_fixed_clean(&self) -> Result<String, CalcError>;
     /// Rounds the floating-point string to a specific number of decimal places.
-    fn to_fixed_round(&self, prec: i32) -> Result<String, CalcError>;
+    fn to_fixed_round(&self, prec: u32) -> Result<String, CalcError>;
 }
 
 impl ByteExt for u8 {
@@ -490,7 +489,7 @@ impl FloatExt for Float {
         } Ok(self)
     }
 
-    fn to_round(&self, digits: Option<usize>) -> Result<String, CalcError> {
+    fn to_round(&self, digits: Option<u32>) -> Result<String, CalcError> {
         if let Some(precision) = digits {
             if precision < 1 || precision > 10000 {
                 let err = String::from("Set Precision: ≥ 1 and < 10000");
@@ -500,7 +499,7 @@ impl FloatExt for Float {
         let raw = self.to_string_radix(10, None);
         match digits {
             None => raw.to_fixed_clean(),
-            Some(digits) => raw.to_fixed_round(digits as i32),
+            Some(digits) => raw.to_fixed_round(digits),
         }
     }
 }
@@ -592,11 +591,11 @@ impl StringExt for String {
         Ok(result)
     }
 
-    fn to_fixed_round(&self, prec: i32) -> Result<String, CalcError> {
+    fn to_fixed_round(&self, prec: u32) -> Result<String, CalcError> {
         let (negative, digits, exp) = self.parse_rug_raw();
         if exp.abs() > 1000000 || digits.len() > 10000 || prec > 10000 {
             return Err(CalcError::BeyondAccuracy); }
-        let round_pos = exp + prec;
+        let round_pos = exp + prec as i32;
         let round_idx = round_pos as usize;
         let mut carry = if round_pos >= 0 && round_idx < digits.len() {
             digits[round_idx] >= b'5' } else { false };
@@ -1077,7 +1076,7 @@ impl Calculator {
     /// ```
 
     pub fn run_round<S: AsRef<[u8]>>(
-        &mut self, expr: S, digits: Option<usize>
+        &mut self, expr: S, digits: Option<u32>
     ) -> Result<String, CalcError> {
         self.context.set_max_some();
         match self.run(expr) {

@@ -19,7 +19,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rug_calc = "1.0.0"
+rug_calc = "1.1.0"
 ```
 
 ## 🛠️ Supported Syntax
