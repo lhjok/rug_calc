@@ -865,7 +865,7 @@ impl Calculator {
                     }
                     while self.operator.len() != 0 && self.operator.last() != Some(&b'(') {
                         let mut curr_operator = ch.priority()?;
-                        let operator = self.operator.last().ok_or(CalcError::StackError)?;
+                        let operator = self.operator.last().unwrap();
                         let prev_operator = operator.priority()?;
                         if prev_operator == 3 && curr_operator == 3 {
                             curr_operator += 1; }
@@ -874,8 +874,6 @@ impl Calculator {
                                 let mut value = op.computing(self)?;
                                 self.apply_power_negation(op, &mut value);
                                 self.numbers.push(value);
-                            } else {
-                                return Err(CalcError::StackError);
                             }
                         } else {
                             break;
@@ -953,8 +951,6 @@ impl Calculator {
                                     let mut value = op.computing(self)?;
                                     self.apply_power_negation(op, &mut value);
                                     self.numbers.push(value);
-                                } else {
-                                    return Err(CalcError::StackError);
                                 }
                             }
                             if ch == b',' {
@@ -965,7 +961,7 @@ impl Calculator {
                                 locat = index + 1;
                                 continue;
                             }
-                            self.operator.pop();
+                            self.operator.pop().ok_or(CalcError::StackError)?;
                             if let Some(func) = self.function[self.bracket].0.take() {
                                 if self.parameter[self.bracket] == Some(1) {
                                     let value = self.numbers.pop().ok_or(CalcError::StackError)?;
