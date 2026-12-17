@@ -20,7 +20,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rug_calc = "2.0.0"
+rug_calc = "2.0.1"
 ```
 
 ## 🛠️ Supported Syntax
@@ -167,9 +167,8 @@ let mut calc = Calculator::new(2560);
 calc.define_function("f", &["x"], &[3.0], "x+5").unwrap();
 
 // Define a multi-parameter function.
-calc.define_function(
-    "g", &["x", "y", "z"], &[2.0, 3.0, 5.0], "x^2+y^3+z^5"
-).unwrap();
+calc.define_function("g", &["x", "y", "z"], 
+    &[2.0, 3.0, 5.0], "x^2+y^3+z^5").unwrap();
 
 // Call custom functions in expressions.
 let result1 = calc.eval("f(3)").unwrap();
