@@ -1666,7 +1666,8 @@ impl Calculator {
             Err(_) => VarEntry::Expr(Arc::from(expr)),
         };
         let key = name.as_ref();
-        if let Some(value) = self.environ.variables.insert(key.to_vec(), user_val) {
+        self.environ.variables.insert(key.to_vec(), user_val);
+        if let Some(value) = self.environ.variables.get(key) {
             if let VarEntry::Expr(_) = value {
                 let result = self.parse(name.as_ref()).map_err(|error| {
                     self.reset(); self.remove_variable(key); error });
@@ -1675,7 +1676,7 @@ impl Calculator {
                     Flow::Info(format!("Custom variable stored and validated: {}", var))
                 } else { result } });
             } else if let VarEntry::Value(val) = value {
-                return Ok(Flow::Value(val));
+                return Ok(Flow::Value(val.to_owned()));
             }
         }
         let err = "Custom variable failed";
@@ -1725,16 +1726,13 @@ impl Calculator {
             let args = args.iter().map(|x| x.to_string()).collect::<Vec<String>>().join(",");
             let params = params.iter().map(|s| Arc::<[u8]>::from(s.as_bytes())).collect::<Vec<Bytes>>();
             let func = FuncEntry::from(params, Arc::from(expr.as_ref()));
-            if let Some(_) = self.environ.functions.insert(name.as_ref().to_vec(), func) {
-                let verify = format!("{}({})", str::from_utf8(name.as_ref()).unwrap(), args);
-                let result = self.parse(verify.as_ref()).map_err(|error| {
-                    self.reset(); self.remove_function(name.as_ref()); error });
-                result.map(|result| { if let Flow::Value(_) = result {
-                    Flow::Info(format!("Custom function stored and validated: {}", verify))
-                } else { result } })
-            } else {
-                Err(CalcError::Custom("Custom variable failed"))
-            }
+            self.environ.functions.insert(name.as_ref().to_vec(), func);
+            let verify = format!("{}({})", str::from_utf8(name.as_ref()).unwrap(), args);
+            let result = self.parse(verify.as_ref()).map_err(|error| {
+                self.reset(); self.remove_function(name.as_ref()); error });
+            result.map(|result| { if let Flow::Value(_) = result {
+                Flow::Info(format!("Custom function stored and validated: {}", verify))
+            } else { result } })
         } else {
             let err = "Argument count mismatch";
             Err(CalcError::Custom(err))
