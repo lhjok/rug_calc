@@ -203,7 +203,7 @@
 //! let result3 = calc.eval("$f(x)=x*10|f(3)").unwrap();
 //! 
 //! // Custom functions can call other custom functions.
-//! calc.eval("@h(x)=f(x)+g(x,2)").unwrap();
+//! let custom = calc.eval("@h(x)=f(x)+g(x,2)").unwrap();
 //! let result4 = calc.eval("h(3)").unwrap();
 //! ```
 //! 
