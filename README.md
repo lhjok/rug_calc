@@ -166,12 +166,14 @@ let mut calc = Calculator::new(2560);
 // Define a single-parameter function.
 calc.define_function("f", &["x"], &[3.0], "x+5").unwrap();
 
-// Define a two-parameter function.
-calc.define_function("g", &["x", "y"], &[2.0, 3.0], "x^2+y^2").unwrap();
+// Define a multi-parameter function.
+calc.define_function(
+    "g", &["x", "y", "z"], &[2.0, 3.0, 5.0], "x^2+y^3+z^5"
+).unwrap();
 
 // Call custom functions in expressions.
 let result1 = calc.eval("f(3)").unwrap();
-let result2 = calc.eval("g(2,3)").unwrap();
+let result2 = calc.eval("g(2,3,5)").unwrap();
 
 // Replace an existing function.
 calc.replace_function("f", &["x"], &[3.0], "x*10").unwrap();
@@ -208,7 +210,7 @@ let result2 = calc.eval("@g(x,y)=x^2+y^2|g(2,3)").unwrap();
 let result3 = calc.eval("$f(x)=x*10|f(3)").unwrap();
 
 // Custom functions can call other custom functions.
-let custom = calc.eval("@h(x)=f(x)+g(x,2)").unwrap();
+let custom = calc.eval("@h(x)=f(x)+g(x,2)|h(3)").unwrap();
 let result4 = calc.eval("h(3)").unwrap();
 ```
 
