@@ -252,31 +252,31 @@
 //! calc.set_filter(true);  // Enable whitespace filtering
 //!
 //! // 1. Simple arithmetic with negative results
-//! let result = calc.run("8*(6+6/2-2*5)+-2").unwrap();
+//! let result = calc.eval("8*(6+6/2-2*5)+-2").unwrap();
 //!
 //! // 2. Scientific Notation (Zero-Copy parsing of 'e')
 //! // Calculates: (1.23*10^-5)*2
-//! let sci_result = calc.run("1.23e-5*2").unwrap();
+//! let sci_result = calc.eval("1.23e-5*2").unwrap();
 //! println!("Scientific result: {}", sci_result);
 //!
 //! // 3.1 Advanced functions (Single-parameter)
-//! let cos_sin_pi_4 = calc.run("cos(sin(P/4))").unwrap();
+//! let cos_sin_pi_4 = calc.eval("cos(sin(P/4))").unwrap();
 //! // 3.2 Advanced functions (Two-parameter)
-//! let atan2 = calc.run("atan2(3.0, -4.0)").unwrap();
+//! let atan2 = calc.eval("atan2(3.0, -4.0)").unwrap();
 //!
 //! // 4. Mixing Scientific Notation with Special Constants
 //! // Calculates: 5.0*10^12 divided by Euler-Mascheroni constant
-//! let mixed_result = calc.run("5.0e+12/Y").unwrap();
+//! let mixed_result = calc.eval("5.0e+12/Y").unwrap();
 //!
 //! // 5. Deeply Nested Mathematical Expressions
-//! let complex = calc.run("8*6-(cos(6-3*(6/P^2-6)*3)+5)/Y*8").unwrap();
+//! let complex = calc.eval("8*6-(cos(6-3*(6/P^2-6)*3)+5)/Y*8").unwrap();
 //!
 //! // 6. High-precision string output (50 decimal places)
-//! let pi_str = calc.run_round("P", Some(50)).unwrap();
+//! let pi_str = calc.eval_round("P", Some(50)).unwrap();
 //! println!("Pi to 50 places: {}", pi_str);
 //!
 //! // 7. Small number formatting from scientific notation
-//! let small_val = calc.run_round("1e-10", Some(12)).unwrap();
+//! let small_val = calc.eval_round("1e-10", Some(12)).unwrap();
 //! println!("Small value: {}", small_val); // "0.0000000001"
 //! ```
 //!
@@ -658,7 +658,7 @@ struct Context {
 /// ```
 /// use rug_calc::Calculator;
 /// let mut calc = Calculator::new(2560);
-/// let val = calc.run("8*6-(cos(6-3*(6/P^2-6)*3)+5)/Y*8").unwrap();
+/// let val = calc.eval("8*6-(cos(6-3*(6/P^2-6)*3)+5)/Y*8").unwrap();
 /// ```
 
 #[derive(Clone)]
