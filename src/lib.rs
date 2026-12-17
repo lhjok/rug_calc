@@ -24,10 +24,10 @@
 //! * Exponentiation (power): `^`
 //! * Postfix factorial operator applied to non-negative integers: `!`
 //! * Unlimited nesting depth for grouped expressions: `()`
-//! * Scientific notation: `1.23e-5`, `1.23E-5`, `1.23e+5`, `1.23E5`
-//! * Constant Identifiers: `P`, `Y`, `G`, `L`
+//! * Scientific notation: `1.23e-5`, `1.23e+5`, `1.23e5`
+//! * Constant Identifiers: `P`, `Y`, `G`, `L`, `E`
 //! * Operator Distinction: Automatically differentiates between as a negative sign and as a subtraction operator based on context. `0-5` vs. `-5`
-//! * Supports scientific notation: Case-insensitive `e` or `E` is supported when preceded by a digit.
+//! * Supports scientific notation: `e` is supported when preceded by a digit.
 //! * Support more permissive implicit multiplication (default: implicit multiplication takes higher precedence than explicit multiplication)
 //!
 //! ## Mathematical Function Support
@@ -41,6 +41,7 @@
 //! * `Y`: Euler-Mascheroni constant
 //! * `G`: Catalan’s constant
 //! * `L`: Natural logarithm of 2 (Log2)
+//! * `E`: Euler's number (exp(1))
 //!
 //! ## Intelligent Sign Recognition
 //! One of the core strengths of `rug_calc` is its ability to distinguish between a Unary Minus (negative) and a Binary Minus (subtraction) in a single pass.
@@ -82,12 +83,14 @@
 //! println!("Pi to 50 places: {}", pi_str);
 //!
 //! // 7. Small number formatting from scientific notation
-//! let small_val = calc.run_round("1E-10", Some(12)).unwrap();
+//! let small_val = calc.run_round("1e-10", Some(12)).unwrap();
 //! println!("Small value: {}", small_val); // "0.0000000001"
 //! ```
 //!
 use std::cmp::max;
 use std::error::Error;
+use std::sync::Arc;
+use std::collections::HashMap;
 use std::fmt::{
     Display, Formatter,
     Result as FmtResult,
@@ -98,18 +101,22 @@ use rug::ops::{ Pow, NegAssign };
 use phf::phf_map;
 use phf::Map;
 
+type Bytes = Arc<[u8]>;
+
 #[derive(Clone)]
 enum Marker {
     Init,
-    Char,
+    Oper,
+    Fact,
     Const,
     Number,
-    NegSub,
+    Negate,
     LParen,
     RParen,
     Comma,
+    Char,
     Func,
-    Fact,
+    Var,
     Sci,
 }
 
@@ -118,13 +125,42 @@ enum State {
     Initial,
     Operator,
     Operand,
+    Custom,
 }
 
 #[derive(Clone)]
-enum NegPos {
+enum Negate {
     Init,
     Record,
     Read,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum Flow {
+    Finish,
+    Value(Float),
+    Verify((&'static str, Vec<u8>)),
+    Info(String),
+    Break,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum VarEntry {
+    Value(Float),
+    Expr(Bytes),
+    Unset,
+}
+
+#[derive(Clone)]
+enum CustomItem {
+    Var(CustomVar),
+    Func(CustomFn),
+}
+
+#[derive(Clone)]
+enum Mutation {
+    Insert,
+    Modify,
 }
 
 /// Errors that can occur during expression parsing or mathematical evaluation.
@@ -135,21 +171,27 @@ pub enum CalcError {
     /// An internal engine error that shouldn't normally be reached.
     UnknownError,
     /// A generic container for custom error strings.
-    Custom(String),
+    Custom(&'static str),
+    /// Custom error with byte offset and message.
+    CustomAt((usize, &'static str)),
     /// The character is not recognized as a valid operator or command.
     UnknownOperator,
     /// General syntax or structural error in the expression (e.g., unexpected token or missing operand).
-    ExpressionError(usize),
+    SyntaxError(usize),
     /// Unmatched or unbalanced parentheses (`(` or `)`) in the expression.
     UnmatchedParentheses(usize),
     /// The input value is outside the function's domain (e.g., `ln(-1)`).
-    ParameterError((usize, String)),
+    DomainError((usize, &'static str)),
+    /// Custom function argument count mismatch with expected count and message.
+    FuncArityMismatch((usize, usize)),
     /// The specified function name does not exist.
-    FunctionUndefined((usize, usize)),
+    UndefinedFunction((usize, usize)),
+    /// The specified function name does not exist.
+    UndefinedVariable((usize, usize)),
     /// Failed to parse a string literal into a valid floating-point number.
     InvalidNumber((usize, usize)),
-    /// The character is not a recognized operator.
-    OperatorUndefined(usize),
+    /// The character is not a recognized symbol.
+    UndefinedSymbol(usize),
     /// Provided string is empty or contains only whitespace.
     EmptyExpression,
     /// Result is too large or too small for the current precision limits.
@@ -165,11 +207,14 @@ impl Display for CalcError {
             CalcError::UnknownError => write!(f, "Unknown Error"),
             CalcError::BeyondAccuracy => write!(f, "Beyond Accuracy"),
             CalcError::UnknownOperator => write!(f, "Unknown Operator"),
-            CalcError::ParameterError((locat, error)) => write!(f, "{} Column {}", error, locat),
-            CalcError::ExpressionError(locat) => write!(f, "Expression Error: Column {}", locat),
+            CalcError::CustomAt((locat, error)) => write!(f, "{} Column {}", error, locat),
+            CalcError::DomainError((locat, error)) => write!(f, "{} Column {}", error, locat),
+            CalcError::SyntaxError(locat) => write!(f, "Syntax Error: Column {}", locat),
+            CalcError::FuncArityMismatch((locat, num)) => write!(f, "Expects {} parameters Column {}", num, locat),
             CalcError::UnmatchedParentheses(number) => write!(f, "Unmatched Parentheses: {} unmatched", number),
-            CalcError::FunctionUndefined((l, i)) => write!(f, "Function Undefined: Columns {}-{}", l, i),
-            CalcError::OperatorUndefined(locat) => write!(f, "Operator Undefined: Column {}", locat),
+            CalcError::UndefinedFunction((l, i)) => write!(f, "Undefined Function: Columns {}-{}", l, i),
+            CalcError::UndefinedVariable((l, i)) => write!(f, "Undefined Variable: Columns {}-{}", l, i),
+            CalcError::UndefinedSymbol(locat) => write!(f, "Undefined Symbol: Column {}", locat),
             CalcError::InvalidNumber((l, i)) => write!(f, "Invalid Number: Columns {}-{}", l, i),
             CalcError::EmptyExpression => write!(f, "Empty Expression"),
             CalcError::DivideByZero => write!(f, "Divide By Zero"),
@@ -190,48 +235,48 @@ static MATH1: Map<&'static [u8], MathFn1> = phf_map! {
     b"erfc" => |v, _, ctx, _| v.erfc().accuracy(ctx),
     b"abs" => |v, _, ctx, _| v.abs().accuracy(ctx),
     b"ln" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "Ln Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Ln Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.ln().accuracy(ctx) },
     b"exp" => |v, _, ctx, _| v.exp().accuracy(ctx),
     b"exp2" => |v, _, ctx, _| v.exp2().accuracy(ctx),
     b"exp10" => |v, _, ctx, _| v.exp10().accuracy(ctx),
     b"trunc" => |v, _, ctx, _| v.trunc().accuracy(ctx),
     b"zeta" => |v, _, ctx, n| if v == 1.0 {
-        let err = "Zeta Requires Param ≠ 1".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Zeta Requires Param ≠ 1";
+        Err(CalcError::DomainError((n, err)))
     } else { v.zeta().accuracy(ctx) },
     b"gamma" => |v, f, ctx, n| if v <= 0.0 && is_integer(&v, f) {
-        let err = "Gamma Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Gamma Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.gamma().accuracy(ctx) },
     b"digamma" => |v, f, ctx, n| if v <= 0.0 && is_integer(&v, f) {
-        let err = "DiGamma Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "DiGamma Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.digamma().accuracy(ctx) },
     b"eint" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Eint Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Eint Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.eint().accuracy(ctx) },
     b"log2" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "Log2 Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Log2 Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.log2().accuracy(ctx) },
     b"log10" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "Log10 Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Log10 Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.log10().accuracy(ctx) },
     b"cos" => |v, _, ctx, _| v.cos().accuracy(ctx),
     b"sin" => |v, _, ctx, _| v.sin().accuracy(ctx),
     b"tan" => |v, _, ctx, _| v.tan().accuracy(ctx),
     b"sec" => |v, _, ctx, _| v.sec().accuracy(ctx),
     b"csc" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Csc Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Csc Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.csc().accuracy(ctx) },
     b"cot" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Cot Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Cot Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.cot().accuracy(ctx) },
     b"cosh" => |v, _, ctx, _| v.cosh().accuracy(ctx),
     b"sinh" => |v, _, ctx, _| v.sinh().accuracy(ctx),
@@ -241,59 +286,59 @@ static MATH1: Map<&'static [u8], MathFn1> = phf_map! {
     b"floor" => |v, _, ctx, _| v.floor().accuracy(ctx),
     b"fract" => |v, _, ctx, _| v.fract().accuracy(ctx),
     b"ln_gamma" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "LnGamma Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "LnGamma Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.ln_gamma().accuracy(ctx) },
     b"j0" => |v, _, ctx, _| v.j0().accuracy(ctx),
     b"j1" => |v, _, ctx, _| v.j1().accuracy(ctx),
     b"y0" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "Y0 Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Y0 Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.y0().accuracy(ctx) },
     b"y1" => |v, _, ctx, n| if v <= 0.0 {
-        let err = "Y1 Requires Param > 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Y1 Requires Param > 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.y1().accuracy(ctx) },
     b"square" => |v, _, ctx, _| v.square().accuracy(ctx),
     b"recip" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Recip Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Recip Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.recip().accuracy(ctx) },
     b"csch" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Csch Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Csch Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.csch().accuracy(ctx) },
     b"sech" => |v, _, ctx, _| v.sech().accuracy(ctx),
     b"coth" => |v, _, ctx, n| if v == 0.0 {
-        let err = "Coth Requires Param ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Coth Requires Param ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.coth().accuracy(ctx) },
     b"acos" => |v, _, ctx, n| if v < -1.0 || v > 1.0 {
-        let err = "Acos Requires Param ≥ -1 and ≤ 1".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Acos Requires Param ≥ -1 and ≤ 1";
+        Err(CalcError::DomainError((n, err)))
     } else { v.acos().accuracy(ctx) },
     b"asin" => |v, _, ctx, n| if v < -1.0 || v > 1.0 {
-        let err = "Asin Requires Param ≥ -1 and ≤ 1".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Asin Requires Param ≥ -1 and ≤ 1";
+        Err(CalcError::DomainError((n, err)))
     } else { v.asin().accuracy(ctx) },
     b"atan" => |v, _, ctx, _| v.atan().accuracy(ctx),
     b"acosh" => |v, _, ctx, n| if v < 1.0 {
-        let err = "Acosh Requires Param ≥ 1".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Acosh Requires Param ≥ 1";
+        Err(CalcError::DomainError((n, err)))
     } else { v.acosh().accuracy(ctx) },
     b"asinh" => |v, _, ctx, _| v.asinh().accuracy(ctx),
     b"atanh" => |v, _, ctx, n| if v <= -1.0 || v >= 1.0 {
-        let err = "Atanh Requires Param > -1 and < 1".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Atanh Requires Param > -1 and < 1";
+        Err(CalcError::DomainError((n, err)))
     } else { v.atanh().accuracy(ctx) },
     b"cbrt" => |v, _, ctx, _| v.cbrt().accuracy(ctx),
     b"sqrt" => |v, _, ctx, n| if v < 0.0 {
-        let err = "Sqrt Requires Param ≥ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Sqrt Requires Param ≥ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v.sqrt().accuracy(ctx) },
     b"fac" => |v, f, ctx, n| if v < 0.0 || !is_integer(&v, f) {
-        let err = "Factorial Requires Param Non-negative Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Factorial Requires Param Non-negative Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_u32 = v.to_u32_saturating().ok_or(CalcError::UnknownError)?;
         let max_allowed = std::cmp::min(10000, 100+((ctx.prec/64)*100));
@@ -301,8 +346,8 @@ static MATH1: Map<&'static [u8], MathFn1> = phf_map! {
             let fac = Float::factorial(to_u32);
             Float::with_val(ctx.prec, fac).accuracy(ctx)
         } else {
-            let err = format!("Factorial Requires Expected Param < {}", max_allowed);
-            Err(CalcError::ParameterError((n, err)))
+            let err = "Factorial Requires Expected Param < 10000";
+            Err(CalcError::DomainError((n, err)))
         }
     },
 };
@@ -311,30 +356,30 @@ static MATH1: Map<&'static [u8], MathFn1> = phf_map! {
 type MathFn2 = fn(Float, &Float, &mut Float, &Context, usize) -> Result<Float, CalcError>;
 static MATH2: Map<&'static [u8], MathFn2> = phf_map! {
     b"sinu" => |v1, v2, f, ctx, n| if *v2 < 0.0 || !is_integer(&v2, f) {
-        let err = "SinU Requires Param2 Non-negative Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "SinU Requires Param2 Non-negative Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_u32 = v2.to_u32_saturating().ok_or(CalcError::UnknownError)?;
         v1.sin_u(to_u32).accuracy(ctx)
     },
     b"tanu" => |v1, v2, f, ctx, n| if *v2 < 0.0 || !is_integer(&v2, f) {
-        let err = "TanU Requires Param2 Non-negative Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "TanU Requires Param2 Non-negative Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_u32 = v2.to_u32_saturating().ok_or(CalcError::UnknownError)?;
         v1.tan_u(to_u32).accuracy(ctx)
     },
     b"gamma_inc" => |v1, v2, _, ctx, n| if v1 <= 0.0 || *v2 < 0.0 {
-        let err = "GammaInc Requires Param1 > 0 and Param2 ≥ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "GammaInc Requires Param1 > 0 and Param2 ≥ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v1.gamma_inc(v2).accuracy(ctx) },
     b"remainder" | b"fmod" | b"rem" => |v1, v2, _, ctx, n| if *v2 == 0.0 {
-        let err = "Remainder Requires Param2 ≠ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Remainder Requires Param2 ≠ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v1.remainder(v2).accuracy(ctx) },
     b"agm" => |v1, v2, _, ctx, n| if v1 < 0.0 || *v2 < 0.0 {
-        let err = "Agm Requires Param(1 and 2) ≥ 0".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Agm Requires Param(1 and 2) ≥ 0";
+        Err(CalcError::DomainError((n, err)))
     } else { v1.agm(v2).accuracy(ctx) },
     b"max" => |v1, v2, _, ctx, _| v1.max(v2).accuracy(ctx),
     b"min" => |v1, v2, _, ctx, _| v1.min(v2).accuracy(ctx),
@@ -344,34 +389,65 @@ static MATH2: Map<&'static [u8], MathFn2> = phf_map! {
     b"hypot" => |v1, v2, _, ctx, _| v1.hypot(v2).accuracy(ctx),
     b"pow" => |v1, v2, _, ctx, _| v1.pow(v2).accuracy(ctx),
     b"root" => |v1, v2, f, ctx, n| if *v2 <= 0.0 || !is_integer(&v2, f) {
-        let err = "Root Requires Param2 > 0 and Non-negative Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Root Requires Param2 > 0 and Non-negative Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_u32 = v2.to_u32_saturating().ok_or(CalcError::UnknownError)?;
         v1.root(to_u32).accuracy(ctx)
     },
     b"rooti" => |v1, v2, f, ctx, n| if *v2 == 0.0 || !is_integer(&v2, f) {
-        let err = "RootI Requires Param2 ≠ 0 and Exact Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "RootI Requires Param2 ≠ 0 and Exact Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_i32 = v2.to_i32_saturating().ok_or(CalcError::UnknownError)?;
         v1.root_i(to_i32).accuracy(ctx)
     },
     b"jn" => |v1, v2, f, ctx, n| if !is_integer(&v2, f) {
-        let err = "Jn Requires Param2 Exact Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Jn Requires Param2 Exact Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_i32 = v2.to_i32_saturating().ok_or(CalcError::UnknownError)?;
         v1.jn(to_i32).accuracy(ctx)
     },
     b"yn" => |v1, v2, f, ctx, n| if v1 <= 0.0 || !is_integer(&v2, f) {
-        let err = "Yn Requires Param1 > 0 and Param2 Exact Integer".to_owned();
-        Err(CalcError::ParameterError((n, err)))
+        let err = "Yn Requires Param1 > 0 and Param2 Exact Integer";
+        Err(CalcError::DomainError((n, err)))
     } else {
         let to_i32 = v2.to_i32_saturating().ok_or(CalcError::UnknownError)?;
         v1.yn(to_i32).accuracy(ctx)
     },
 };
+
+#[derive(Clone)]
+struct ArgBind {
+    args: Vec<Float>,
+    params: Vec<Bytes>,
+}
+
+#[derive(Clone)]
+struct CustomFn {
+    locat: usize,
+    params: ArgBind,
+    expression: Bytes,
+}
+
+#[derive(Clone)]
+struct CustomVar {
+    locat: usize,
+    expression: Bytes,
+}
+
+#[derive(Clone)]
+pub struct FuncEntry {
+    params: Vec<Bytes>,
+    expression: Bytes,
+}
+
+#[derive(Clone)]
+struct Environment {
+    variables: HashMap<Vec<u8>, VarEntry>,
+    functions: HashMap<Vec<u8>, FuncEntry>,
+}
 
 #[derive(Clone)]
 struct Context {
@@ -397,14 +473,18 @@ pub struct Calculator {
     marker: Marker,
     context: Context,
     operator: Vec<u8>,
-    negative: Vec<NegPos>,
+    environ: Environment,
+    negations: Vec<Negate>,
+    custom_items: Vec<CustomItem>,
     function: Vec<(Option<MathFn1>, Option<MathFn2>)>,
+    custom_funcs: Vec<Option<FuncEntry>>,
     parameter: Vec<Option<usize>>,
     numbers: Vec<Float>,
-    negstate: NegPos,
+    negate: Negate,
     bracket: usize,
     filter: bool,
     state: State,
+    locat: usize,
 }
 
 fn is_integer(v: &Float, scratch: &mut Float) -> bool {
@@ -493,7 +573,7 @@ impl FloatExt for Float {
     fn to_round(&self, digits: Option<u32>) -> Result<String, CalcError> {
         if let Some(precision) = digits {
             if precision < 1 || precision > 10000 {
-                let err = String::from("Set Precision: ≥ 1 and < 10000");
+                let err = "Set Precision: ≥ 1 and < 10000";
                 return Err(CalcError::Custom(err));
             }
         }
@@ -587,8 +667,7 @@ impl StringExt for String {
             }
         }
         buf.truncate(final_len);
-        let result = String::from_utf8(buf)
-            .map_err(|_| CalcError::UnknownError)?;
+        let result = String::from_utf8(buf).unwrap();
         Ok(result)
     }
 
@@ -642,9 +721,53 @@ impl StringExt for String {
             }
         }
         let final_vec = final_buf[..final_len].to_vec();
-        let result = String::from_utf8(final_vec)
-            .map_err(|_| CalcError::UnknownError)?;
+        let result = String::from_utf8(final_vec).unwrap();
         Ok(result)
+    }
+}
+
+impl FuncEntry {
+    fn new() -> Self {
+        Self {
+            params: Vec::new(),
+            expression: Arc::new([]),
+        }
+    }
+    fn from(
+        params: Vec<Bytes>,
+        expression: Bytes,
+    ) -> Self {
+        Self { params, expression }
+    }
+}
+
+impl ArgBind {
+    fn from(args: Vec<Float>, params: Vec<Bytes>) -> Self {
+        Self { args, params }
+    }
+}
+
+impl CustomFn {
+    fn from(params: ArgBind, expr: Bytes) -> Self {
+        Self {
+            locat: 0, params,
+            expression: expr,
+        }
+    }
+}
+
+impl CustomVar {
+    fn from(expression: Bytes) -> Self {
+        Self { locat: 0, expression }
+    }
+}
+
+impl Environment {
+    fn new() -> Self {
+        Self {
+            variables: HashMap::new(),
+            functions: HashMap::new(),
+        }
     }
 }
 
@@ -668,17 +791,21 @@ impl Calculator {
     pub fn new(prec: u32) -> Self {
         let prec = max(64, prec);
         Self {
+            filter: false,
             marker: Marker::Init,
             state: State::Initial,
+            environ: Environment::new(),
             context: Context::new(prec),
             numbers: Vec::with_capacity(96),
             operator: Vec::with_capacity(64),
-            negative: vec![NegPos::Init; 64],
+            custom_items: Vec::with_capacity(64),
+            negations: vec![Negate::Init; 64],
             function: vec![(None, None); 32],
+            custom_funcs: vec![None; 32],
             parameter: vec![None; 32],
-            negstate: NegPos::Init,
-            filter: false,
+            negate: Negate::Init,
             bracket: 0,
+            locat: 0,
         }
     }
 
@@ -696,26 +823,89 @@ impl Calculator {
     /// Pre-allocates capacity for the operator stack to avoid frequent reallocations.
     pub fn set_operator_size(&mut self, size: usize) -> &mut Self {
         self.operator = Vec::with_capacity(size.max(64));
-        self.negative = vec![NegPos::Init; size.max(64)]; self
+        self.custom_items = Vec::with_capacity(size.max(64));
+        self.negations = vec![Negate::Init; size.max(64)]; self
     }
 
-    /// Resizes and initializes the function and parameter storage vectors to the specified size.
+    /// Pre-allocates capacity for the function and parameter storage vectors to avoid frequent reallocations.
     pub fn set_function_size(&mut self, size: usize) -> &mut Self {
+        self.custom_funcs = vec![None; size.max(32)];
         self.function = vec![(None, None); size.max(32)];
         self.parameter = vec![None; size.max(32)]; self
     }
 
+    /// Returns a reference to the variable entry associated with `name`, if it exists.
+    pub fn get_variable(&mut self, name: &[u8]) -> Option<&VarEntry> {
+        self.environ.variables.get(name)
+    }
+
+    /// Returns a reference to the function entry associated with `name`, if it exists.
+    pub fn get_function(&mut self, name: &[u8]) -> Option<&FuncEntry> {
+        self.environ.functions.get(name)
+    }
+
+    /// Removes and returns the variable entry associated with `name`, if present.
+    /// 
+    /// # Example
+    /// ```
+    /// use rug::Float;
+    /// let mut calc = Calculator::new(2560);
+    /// let _ = calc.remove_variable("a");
+    /// let _ = calc.eval("$var:a");
+    /// ```
+
+    pub fn remove_variable(&mut self, name: &[u8]) -> Option<VarEntry> {
+        self.environ.variables.remove(name)
+    }
+
+    /// Removes and returns the function entry associated with `name`, if present.
+    /// 
+    /// # Example
+    /// ```
+    /// use rug::Float;
+    /// let mut calc = Calculator::new(2560);
+    /// let _ = calc.remove_function("f");
+    /// let _ = calc.eval("$fn:f");  // Also supports $fun:f and $func:f syntax.
+    /// ```
+
+    pub fn remove_function(&mut self, name: &[u8]) -> Option<FuncEntry> {
+        self.environ.functions.remove(name)
+    }
+
+    /// Checks whether a variable with the given `name` is defined in the environment.
+    pub fn has_variable(&mut self, name: &[u8]) -> bool {
+        self.environ.variables.contains_key(name)
+    }
+
+    /// Checks whether a function with the given `name` is defined in the environment.
+    pub fn has_function(&mut self, name: &[u8]) -> bool {
+        self.environ.functions.contains_key(name)
+    }
+
+    /// Removes all variables from the environment.
+    pub fn clear_variables(&mut self) {
+        self.environ.variables.clear()
+    }
+
+    /// Removes all custom functions from the environment.
+    pub fn clear_function(&mut self) {
+        self.environ.functions.clear()
+    }
+
     fn reset(&mut self) {
         self.numbers.clear();
+        self.custom_items.clear();
         self.state = State::Initial;
         self.context.set_disable_max();
         self.function.fill((None, None));
-        self.negative.fill(NegPos::Init);
-        self.negstate = NegPos::Init;
+        self.negations.fill(Negate::Init);
+        self.negate = Negate::Init;
         self.marker = Marker::Init;
+        self.custom_funcs.fill(None);
         self.parameter.fill(None);
         self.operator.clear();
         self.bracket = 0;
+        self.locat = 0;
     }
 
     fn implicit_mul(&mut self) {
@@ -725,9 +915,9 @@ impl Calculator {
 
     fn apply_unary_minus(&mut self, value: &mut Float) {
         let len = self.operator.len();
-        if let Some(negpos) = self.negative.get(len) {
-            if matches!(negpos, NegPos::Record) {
-                self.negative[len] = NegPos::Init;
+        if let Some(negate) = self.negations.get(len) {
+            if matches!(negate, Negate::Record) {
+                self.negations[len] = Negate::Init;
                 value.neg_assign();
             }
         }
@@ -735,76 +925,237 @@ impl Calculator {
 
     fn apply_power_negation(&mut self, op: u8, value: &mut Float) {
         let len = self.operator.len();
-        if let Some(negpos) = self.negative.get(len) {
-            if op == b'^' && matches!(negpos, NegPos::Read) {
-                self.negative[len] = NegPos::Init;
-                self.negstate = NegPos::Init;
+        if let Some(negate) = self.negations.get(len) {
+            if op == b'^' && matches!(negate, Negate::Read) {
+                self.negations[len] = Negate::Init;
+                self.negate = Negate::Init;
                 value.neg_assign();
             }
         }
     }
 
     fn eval_power_first(&mut self) -> Result<(), CalcError> {
-        while let Some(operator) = self.operator.last() {
-            if operator.priority()? == 3 {
-                if let Some(op) = self.operator.pop() {
-                    let mut value = op.computing(self)?;
-                    self.apply_power_negation(op, &mut value);
-                    self.numbers.push(value);
-                }
-            } else {
-                return Ok(());
-            }
+        while let Some(op) = self.operator.last() {
+            if op.priority()? < 3 { break; }
+            let op = self.operator.pop().unwrap();
+            let mut value = op.computing(self)?;
+            self.apply_power_negation(op, &mut value);
+            self.numbers.push(value);
         } Ok(())
     }
 
     fn is_resize_neg(&mut self, target_idx: usize) {
-        if target_idx >= self.negative.len() {
-            let len = self.negative.len();
-            self.negative.resize(target_idx+(len/2), NegPos::Init);
+        if target_idx >= self.negations.len() {
+            let len = self.negations.len();
+            self.negations.resize(target_idx+(len/2), Negate::Init);
         }
     }
 
     fn is_resize_func(&mut self, target_idx: usize) {
         if target_idx >= self.function.len() {
             let len = self.function.len();
+            self.custom_funcs.resize(target_idx+(len/2), None);
             self.function.resize(target_idx+(len/2), (None, None));
             self.parameter.resize(target_idx+(len/2), None);
         }
     }
 
-    fn finish(&mut self, expr: &[u8], locat: usize, end_idx: usize) -> Result<Float, CalcError> {
+    fn parse_user_custom<F>(
+        &mut self, bytes: &[u8], params: Option<&ArgBind>,
+        locat: usize, index: usize, eval_factorial: F
+    ) -> Result<Option<Flow>, CalcError> 
+    where F: FnOnce(&mut Self, Float) -> Result<Option<Flow>, CalcError> {
+        let name = &bytes[locat..index];
+        if let Some(param) = params {
+            if param.params.len() == param.args.len() {
+                let pos = param.params.iter().position(|x| x.as_ref() == name);
+                let index = pos.ok_or(CalcError::UnknownError)?;
+                let value = param.args.get(index).ok_or(CalcError::UnknownError)?;
+                self.state = State::Operand;
+                return eval_factorial(self, value.to_owned());
+            } else {
+                let num = param.params.len();
+                let index = if bytes.len() > index { index + 1 } else { index };
+                return Err(CalcError::FuncArityMismatch((index, num)));
+            }
+        } else if let Some(value) = self.environ.variables.get(name) {
+            if let VarEntry::Value(val) = value {
+                self.numbers.push(val.to_owned());
+                self.state = State::Operand;
+            } else if let VarEntry::Expr(expr) = value {
+                if self.custom_items.is_empty() {
+                    self.locat += index;
+                } else {
+                    let user = self.custom_items.last_mut().unwrap();
+                    if let CustomItem::Var(var) = user {
+                        var.locat += index;
+                    } else {
+                        let err = "Expected User-Defined Variable";
+                        return Err(CalcError::CustomAt((index, err)));
+                    }
+                }
+                let value = CustomVar::from(expr.clone());
+                self.custom_items.push(CustomItem::Var(value));
+                self.state = State::Initial;
+                self.marker = Marker::Init;
+                return Ok(Some(Flow::Break));
+            }
+            return Ok(None);
+        } else {
+            return Err(CalcError::UndefinedVariable((locat, index)));
+        }
+    }
+
+    fn finish(
+        &mut self, expr: &[u8], params: Option<&ArgBind>,
+        locat: usize, end_idx: usize,
+    ) -> Result<Flow, CalcError> {
         if matches!(self.marker, Marker::Init) {
             return Err(CalcError::EmptyExpression);
-        } else if matches!(self.marker, Marker::NegSub | Marker::Char | Marker::Func) {
-            return Err(CalcError::ExpressionError(end_idx));
-        } else if self.bracket > 0 {
+        } else if matches!(self.marker, Marker::Negate | Marker::Oper) {
+            return Err(CalcError::SyntaxError(end_idx));
+        } else if self.bracket > 0 && self.custom_items.is_empty() {
             return Err(CalcError::UnmatchedParentheses(self.bracket));
         }
         if matches!(self.state, State::Operator | State::Initial) {
-            self.numbers.push(extract(expr, &self.context, locat, end_idx)?);
-            self.state = State::Operand;
+            if matches!(self.marker, Marker::Char) {
+                if let Some(break_res) = self.parse_user_custom(
+                    expr, params, locat, end_idx, |this, value| {
+                    this.numbers.push(value); Ok(None)
+                })? { return Ok(break_res); }
+            } else if matches!(self.marker, Marker::Number) {
+                self.numbers.push(extract(expr, &self.context, locat, end_idx)?);
+                self.state = State::Operand;
+            } else {
+                return Err(CalcError::SyntaxError(end_idx));
+            }
         }
-        while let Some(op) = self.operator.pop() {
-            let mut value = op.computing(self)?;
-            self.apply_power_negation(op, &mut value);
-            self.numbers.push(value);
+        while self.operator.last().is_some_and(|&op| op != b'(') {
+            if let Some(op) = self.operator.pop() {
+                let mut value = op.computing(self)?;
+                self.apply_power_negation(op, &mut value);
+                self.numbers.push(value);
+            }
         }
-        let result = self.numbers.pop()
-            .ok_or(CalcError::StackError)?;
-        self.reset(); Ok(result)
+        if self.custom_items.is_empty() {
+            let result = self.numbers.pop()
+                .ok_or(CalcError::StackError)?;
+            self.reset(); Ok(Flow::Value(result))
+        } else {
+            match self.custom_items.last().unwrap() {
+                CustomItem::Func(_) => {
+                    self.marker = Marker::Func;
+                    Ok(Flow::Finish)
+                },
+                CustomItem::Var(_) => {
+                    self.marker = Marker::Var;
+                    Ok(Flow::Finish)
+                },
+            }
+        }
     }
 
-    fn parse(&mut self, bytes: &[u8]) -> Result<Float, CalcError> {
+    fn parse(&mut self, bytes: &[u8]) -> Result<Flow, CalcError> {
+        let mut verify: Option<Vec<u8>> = None;
+        let mut info: Option<(&'static str, Vec<u8>)> = None;
+        loop {
+            if self.custom_items.is_empty() {
+                let owned: Vec<Vec<u8>>;
+                let bytes: &[u8] = if let Some(v) = &verify {
+                    owned = v.split(|&b| b == b'|')
+                        .map(|chunk| chunk.to_vec()).collect();
+                    if owned.len() == 2 { owned[1].as_ref()
+                    } else { owned[0].as_ref() }
+                } else {
+                    &bytes[self.locat..]
+                };
+                match self.parse_scope(bytes, None) {
+                    Ok(value) => match value {
+                        Flow::Break => if verify.is_some() {
+                            verify = None;
+                            continue;
+                        },
+                        Flow::Verify(val) => {
+                            verify = Some(val.1.clone());
+                            info = Some(val);
+                            continue;
+                        },
+                        _ => if let Some(v) = &info {
+                            let s = "stored and validated:";
+                            let parts: Vec<&[u8]> = v.1.split(|&b| b == b'|').collect();
+                            let name = if parts.len() == 2 {
+                                str::from_utf8(parts[1]).unwrap()
+                            } else { str::from_utf8(parts[0]).unwrap() };
+                            let info = format!("Custom {} {} {}", v.0, s, name);
+                            return Ok(Flow::Info(info));
+                        } else {
+                            return Ok(value);
+                        },
+                    },
+                    Err(err) => if let Some(v) = &info {
+                        if v.0 == "variable" {
+                            self.environ.variables.remove(&v.1);
+                            return Err(err);
+                        } else if v.0 == "function" {
+                            let func: Vec<&[u8]> = v.1.split(|&b| b == b'|').collect();
+                            self.environ.functions.remove(func[0]);
+                            return Err(err);
+                        }
+                    } else {
+                        return Err(err);
+                    },
+                }
+            } else if self.custom_items.len() > 0 {
+                let custom = self.custom_items.last()
+                    .cloned().ok_or(CalcError::StackError)?;
+                match custom {
+                    CustomItem::Func(func) => {
+                        let expression: &[u8] = func.expression.as_ref();
+                        let bytes = &expression[func.locat..];
+                        match self.parse_scope(bytes, Some(&func.params)) {
+                            Ok(val) => if let Flow::Break = val {
+                                continue;
+                            } else if let Flow::Finish = val {
+                                self.custom_items.pop();
+                                continue;
+                            },
+                            Err(err) => return Err(err),
+                        }
+                    },
+                    CustomItem::Var(var) => {
+                        let expression: &[u8] = var.expression.as_ref();
+                        let bytes = &expression[var.locat..];
+                        match self.parse_scope(bytes, None) {
+                            Ok(val) => if let Flow::Break = val {
+                                continue;
+                            } else if let Flow::Finish = val {
+                                self.custom_items.pop();
+                                continue;
+                            },
+                            Err(err) => return Err(err),
+                        }
+                    },
+                };
+            }
+        }
+    }
+
+    fn parse_scope(
+        &mut self, bytes: &[u8], params: Option<&ArgBind>,
+    ) -> Result<Flow, CalcError> {
         let mut locat: usize = 0;
+        let mut variable: Option<&[u8]> = None;
+        let mut function: Option<&[u8]> = None;
+        let mut expression: Option<&[u8]> = None;
+        let mut action: Mutation = Mutation::Insert;
         let mut scratch = Float::new(self.context.prec);
         for (index, &valid) in bytes.iter().enumerate() {
             match valid {
                 b'0'..=b'9' | b'.' => {
-                    if matches!(self.marker, Marker::Func) {
+                    if matches!(self.marker, Marker::Char) {
                         continue;
                     } else if matches!(self.marker, Marker::Fact | Marker::Const) {
-                        return Err(CalcError::ExpressionError(index+1));
+                        return Err(CalcError::SyntaxError(index+1));
                     } else if matches!(self.marker, Marker::RParen) {
                         self.eval_power_first()?;
                         self.implicit_mul();
@@ -812,16 +1163,24 @@ impl Calculator {
                     self.marker = Marker::Number;
                     continue;
                 },
-                ch @ b'a'..=b'z' | ch @ b'E' | ch @ b'_' => {
-                    if ch == b'e' || ch == b'E' {
+                ch @ b'a'..=b'z' | ch @ b'_' => {
+                    if matches!(self.state, State::Custom) {
+                        if matches!(self.marker, Marker::Number) {
+                            let err = "Names cannot start with a number";
+                            return Err(CalcError::CustomAt((index+1, err)));
+                        } else {
+                            self.marker = Marker::Char;
+                            continue;
+                        }
+                    } else if ch == b'e' {
                         if matches!(self.marker, Marker::Number) {
                             self.marker = Marker::Sci;
                             continue;
                         }
                     }
-                    if matches!(self.marker, Marker::NegSub) {
+                    if matches!(self.marker, Marker::Negate) {
                         self.is_resize_neg(self.operator.len());
-                        self.negative[self.operator.len()] = NegPos::Record;
+                        self.negations[self.operator.len()] = Negate::Record;
                         locat = index;
                     } else if matches!(self.marker, Marker::RParen | Marker::Const | Marker::Fact) {
                         self.eval_power_first()?;
@@ -834,67 +1193,82 @@ impl Calculator {
                         self.eval_power_first()?;
                         self.implicit_mul();
                         locat = index;
-                    } 
-                    self.marker = Marker::Func;
+                    }
+                    self.marker = Marker::Char;
                     continue;
                 },
                 ch @ b'+' | ch @ b'-' | ch @ b'*' | ch @ b'/' | ch @ b'%' | ch @ b'^' => {
-                    if (ch == b'-' || ch == b'+') && matches!(self.marker, Marker::Sci) {
+                    if matches!(self.state, State::Custom) {
+                        let err = "Custom name conflicts with operator.";
+                        return Err(CalcError::CustomAt((index+1, err)));
+                    } else if (ch == b'-' || ch == b'+') && matches!(self.marker, Marker::Sci) {
                         self.marker = Marker::Number; continue;
                     } else if matches!(self.marker, Marker::Sci) {
                         return Err(CalcError::InvalidNumber((locat, index)));
-                    }
-                    if ch == b'-' && matches!(self.marker, Marker::Init | Marker::LParen | Marker::Char | Marker::Comma) {
-                        self.marker = Marker::NegSub;
-                        self.negstate = NegPos::Record;
-                        continue;
-                    } else if !matches!(self.marker, Marker::Number | Marker::RParen | Marker::Const | Marker::Fact) {
-                        return Err(CalcError::ExpressionError(index+1));
+                    } else if ch == b'-' && matches!(self.marker, Marker::Init | Marker::LParen | Marker::Oper | Marker::Comma) {
+                        self.marker = Marker::Negate;
+                        self.negate = Negate::Record; continue;
+                    } else if !matches!(self.marker, Marker::Number | Marker::RParen | Marker::Const | Marker::Fact | Marker::Char | Marker::Var) {
+                        return Err(CalcError::SyntaxError(index+1));
                     }
                     if matches!(self.state, State::Operator | State::Initial) {
-                        if ch == b'^' && matches!(self.negstate, NegPos::Record) {
-                            self.is_resize_neg(self.operator.len());
-                            self.negative[self.operator.len()] = NegPos::Read;
-                            self.negstate = NegPos::Read; locat += 1;
-                        } else if !matches!(self.negstate, NegPos::Read) {
-                            self.negstate = NegPos::Init;
-                        }
-                        let ctx = &self.context;
-                        self.numbers.push(extract(bytes, ctx, locat, index)?);
-                        self.state = State::Operand;
-                    }
-                    while self.operator.len() != 0 && self.operator.last() != Some(&b'(') {
-                        let mut curr_operator = ch.priority()?;
-                        let operator = self.operator.last().unwrap();
-                        let prev_operator = operator.priority()?;
-                        if prev_operator == 3 && curr_operator == 3 {
-                            curr_operator += 1; }
-                        if prev_operator >= curr_operator {
-                            if let Some(op) = self.operator.pop() {
-                                let mut value = op.computing(self)?;
-                                self.apply_power_negation(op, &mut value);
-                                self.numbers.push(value);
+                        if matches!(self.marker, Marker::Char) {
+                            if let Some(break_res) = self.parse_user_custom(
+                                bytes, params, locat, index, |this, value| {
+                                this.numbers.push(value); Ok(None)
+                            })? { return Ok(break_res); }
+                        } else if matches!(self.marker, Marker::Number) {
+                            if ch == b'^' && matches!(self.negate, Negate::Record) {
+                                self.is_resize_neg(self.operator.len());
+                                self.negations[self.operator.len()] = Negate::Read;
+                                self.negate = Negate::Read; locat += 1;
+                            } else if !matches!(self.negate, Negate::Read) {
+                                self.negate = Negate::Init;
                             }
+                            let ctx = &self.context;
+                            self.numbers.push(extract(bytes, ctx, locat, index)?);
+                            self.state = State::Operand;
                         } else {
-                            break;
+                            return Err(CalcError::UnknownError);
                         }
+                    }
+                    while self.operator.last().is_some_and(|&op| op != b'(') {
+                        let mut curr_prec = ch.priority()?;
+                        let prev_prec = self.operator.last().unwrap().priority()?;
+                        if prev_prec == 3 && curr_prec == 3 { curr_prec += 1; }
+                        if prev_prec < curr_prec { break; }
+                        let op = self.operator.pop().unwrap();
+                        let mut value = op.computing(self)?;
+                        self.apply_power_negation(op, &mut value);
+                        self.numbers.push(value);
                     }
                     self.operator.push(ch);
                     self.state = State::Operator;
-                    self.marker = Marker::Char;
+                    self.marker = Marker::Oper;
                     locat = index + 1;
                     continue;
                 },
                 b'!' => {
                     let func = MATH1.get(b"fac").unwrap();
-                    if matches!(self.marker, Marker::Number) {
-                        let value = extract(bytes, &self.context, locat, index)?;
-                        self.numbers.push(func(value, &mut scratch, &self.context, index)?);
-                    } else if matches!(self.marker, Marker::RParen | Marker::Const) {
+                    if matches!(self.state, State::Custom) {
+                        let err = "Custom name conflicts with factorial symbol.";
+                        return Err(CalcError::CustomAt((index+1, err)));
+                    } else if matches!(self.state, State::Operand) {
                         let value = self.numbers.pop().ok_or(CalcError::StackError)?;
                         self.numbers.push(func(value, &mut scratch, &self.context, index)?);
-                    } else {
-                        return Err(CalcError::ExpressionError(index+1));
+                    } else if matches!(self.state, State::Operator | State::Initial) {
+                        if matches!(self.marker, Marker::Char) {
+                            if let Some(break_res) = self.parse_user_custom(
+                                bytes, params, locat, index, |this, value| {
+                                let value = func(value, &mut scratch, &this.context, index)?;
+                                this.numbers.push(value); Ok(None)
+                            })? { return Ok(break_res); }
+                        } else if matches!(self.marker, Marker::Number) {
+                            let value = extract(bytes, &self.context, locat, index)?;
+                            self.numbers.push(func(value, &mut scratch, &self.context, index)?);
+                        } else {
+                            return Err(CalcError::SyntaxError(index+1));
+                        }
                     }
                     self.state = State::Operand;
                     self.marker = Marker::Fact;
@@ -902,28 +1276,47 @@ impl Calculator {
                     continue;
                 },
                 ch @ b'(' => {
-                    if matches!(self.marker, Marker::Func) {
-                        self.negstate = NegPos::Init;
+                    if matches!(self.state, State::Custom) {
+                        if matches!(self.marker, Marker::Char) {
+                            let name = &bytes[locat..index];
+                            let find = self.environ.functions.get(name).is_some();
+                            if matches!(action, Mutation::Insert) && find {
+                                let err = "Function name already exists.";
+                                return Err(CalcError::CustomAt((index+1, err)));
+                            } else {
+                                function = Some(name);
+                                self.environ.functions.insert(name.to_vec(), FuncEntry::new());
+                                self.marker = Marker::LParen;
+                                locat = index + 1;
+                                continue;
+                            }
+                        } else {
+                            return Err(CalcError::SyntaxError(index+1));
+                        }
+                    } else if matches!(self.marker, Marker::Char) {
+                        self.negate = Negate::Init;
                         let name = &bytes[locat..index];
                         let target_idx = self.bracket + 1;
+                        self.is_resize_func(target_idx);
                         if let Some(&func_ptr) = MATH1.get(name) {
-                            self.is_resize_func(target_idx);
                             self.function[target_idx] = (Some(func_ptr), None);
                             self.parameter[target_idx] = Some(1);
                         } else if let Some(&func_ptr) = MATH2.get(name) {
-                            self.is_resize_func(target_idx);
                             self.function[target_idx] = (None, Some(func_ptr));
                             self.parameter[target_idx] = Some(1);
-                        } else {
-                            return Err(CalcError::FunctionUndefined((locat, index)));
+                        } else if let Some(func) = self.environ.functions.get(name) {
+                            self.custom_funcs[target_idx] = Some(func.to_owned());
+                            self.parameter[target_idx] = Some(1);
+                        } else{
+                            return Err(CalcError::UndefinedFunction((locat, index)));
                         }
                     } else if matches!(self.marker, Marker::RParen | Marker::Const | Marker::Fact) {
                         self.eval_power_first()?;
                         self.implicit_mul();
-                    } else if matches!(self.marker, Marker::NegSub) {
+                    } else if matches!(self.marker, Marker::Negate) {
                         self.is_resize_neg(self.operator.len());
-                        self.negative[self.operator.len()] = NegPos::Record;
-                        self.negstate = NegPos::Init;
+                        self.negations[self.operator.len()] = Negate::Record;
+                        self.negate = Negate::Init;
                     } else if matches!(self.marker, Marker::Number | Marker::Sci) {
                         let ctx = &self.context;
                         self.numbers.push(extract(bytes, ctx, locat, index)?);
@@ -937,8 +1330,38 @@ impl Calculator {
                     continue;
                 },
                 ch @ b')' | ch @ b',' => {
-                    if matches!(self.state, State::Operator | State::Initial) {
-                        if matches!(self.marker, Marker::Number | Marker::Sci) {
+                    if matches!(self.state, State::Custom) {
+                        if matches!(self.marker, Marker::Number) {
+                            let err = "Parameters cannot start with a number";
+                            return Err(CalcError::CustomAt((index+1, err)));
+                        } else {
+                            if ch == b')' {
+                                if let Some(name) = function {
+                                    let params = &bytes[locat..index];
+                                    if let Some(val) = self.environ.functions.get_mut(name) {
+                                        val.params = params.split(|&b| b == b',')
+                                            .map(Arc::from).collect();
+                                        self.marker = Marker::RParen;
+                                    } else {
+                                        let err = "Custom function name not found.";
+                                        return Err(CalcError::CustomAt((index+1, err)));
+                                    }
+                                } else {
+                                    let err = "Invalid custom expression.";
+                                    return Err(CalcError::CustomAt((index+1, err)));
+                                }
+                            } else {
+                                self.marker = Marker::Comma;
+                            }
+                            continue;
+                        }
+                    } else if matches!(self.state, State::Operator | State::Initial) {
+                        if matches!(self.marker, Marker::Char) {
+                            if let Some(break_res) = self.parse_user_custom(
+                                bytes, params, locat, index, |this, value| {
+                                this.numbers.push(value); Ok(None)
+                            })? { return Ok(break_res); }
+                        } else if matches!(self.marker, Marker::Number | Marker::Sci) {
                             let ctx = &self.context;
                             self.numbers.push(extract(bytes, ctx, locat, index)?);
                             self.state = State::Operand;
@@ -961,85 +1384,388 @@ impl Calculator {
                                 locat = index + 1;
                                 continue;
                             }
-                            self.operator.pop().ok_or(CalcError::StackError)?;
-                            if let Some(func) = self.function[self.bracket].0.take() {
-                                if self.parameter[self.bracket] == Some(1) {
+                            if matches!(self.marker, Marker::Func) {
+                                self.operator.pop().ok_or(CalcError::StackError)?;
+                                let mut func_val = self.numbers.pop().ok_or(CalcError::StackError)?;
+                                self.apply_unary_minus(&mut func_val);
+                                self.numbers.push(func_val);
+                            } else if let Some(func) = self.custom_funcs[self.bracket].take() {
+                                if self.parameter[self.bracket].take() == Some(func.params.len()) {
+                                    let mut user_params: Vec<Float> = func.params.iter()
+                                        .map(|_| self.numbers.pop().ok_or(CalcError::StackError))
+                                        .collect::<Result<Vec<Float>, CalcError>>()?;
+                                    user_params.reverse();  // Reverse to match the expected parameter order
+                                    let params = ArgBind::from(user_params, func.params);
+                                    let value = CustomFn::from(params, func.expression);
+                                    if self.custom_items.is_empty() {
+                                        self.locat += index;
+                                    } else {
+                                        let user = self.custom_items.last_mut().unwrap();
+                                        if let CustomItem::Func(fun) = user {
+                                            fun.locat += index;
+                                        } else {
+                                            let err = "Expected User-Defined Function";
+                                            return Err(CalcError::CustomAt((index+1, err)));
+                                        }
+                                    }
+                                    self.custom_items.push(CustomItem::Func(value));
+                                    self.state = State::Initial;
+                                    self.marker = Marker::Init;
+                                    return Ok(Flow::Break);
+                                } else {
+                                    let num = func.params.len();
+                                    return Err(CalcError::FuncArityMismatch((index+1, num)));
+                                }
+                            } else if let Some(func) = self.function[self.bracket].0.take() {
+                                if self.parameter[self.bracket].take() == Some(1) {
+                                    self.operator.pop().ok_or(CalcError::StackError)?;
                                     let value = self.numbers.pop().ok_or(CalcError::StackError)?;
                                     let mut func_val = func(value, &mut scratch, &self.context, index)?;
                                     self.apply_unary_minus(&mut func_val);
-                                    self.parameter[self.bracket] = None;
                                     self.numbers.push(func_val);
                                 } else {
-                                    let err = "Expecting a parameter".to_owned();
-                                    return Err(CalcError::ParameterError((index+1, err)));
+                                    return Err(CalcError::FuncArityMismatch((index+1, 1)));
                                 }
                             } else if let Some(func) = self.function[self.bracket].1.take() {
-                                if self.parameter[self.bracket] == Some(2) {
+                                if self.parameter[self.bracket].take() == Some(2) {
+                                    self.operator.pop().ok_or(CalcError::StackError)?;
                                     let value2 = self.numbers.pop().ok_or(CalcError::StackError)?;
                                     let value1 = self.numbers.pop().ok_or(CalcError::StackError)?;
                                     let mut func_val = func(value1, &value2, &mut scratch, &self.context, index)?;
                                     self.apply_unary_minus(&mut func_val);
-                                    self.parameter[self.bracket] = None;
                                     self.numbers.push(func_val);
                                 } else {
-                                    let err = "Expects two parameters".to_owned();
-                                    return Err(CalcError::ParameterError((index+1, err)));
+                                    return Err(CalcError::FuncArityMismatch((index+1, 2)));
                                 }
                             }
                             let len = self.operator.len();
-                            if matches!(self.negative[len], NegPos::Record) {
+                            if matches!(self.negations[len], Negate::Record) {
                                 let value = self.numbers.last_mut()
                                     .ok_or(CalcError::StackError)?;
-                                self.negative[len] = NegPos::Init;
+                                self.negations[len] = Negate::Init;
                                 value.neg_assign();
                             }
                             locat = index + 1;
                             self.marker = Marker::RParen;
                             self.bracket -= 1;
                             continue;
+                        } else {
+                            let err = "Expected opening parenthesis '('";
+                            return Err(CalcError::CustomAt((index+1, err)));
                         }
+                    } else {
+                        return Err(CalcError::SyntaxError(index+1));
                     }
-                    return Err(CalcError::ExpressionError(index+1));
                 },
-                b'=' => return self.finish(bytes, locat, index),
-                ch @ b'P' | ch @ b'Y' | ch @ b'G' | ch @ b'L' => {
-                    let constant = match ch {
-                        b'P' => &Constant::Pi,
-                        b'Y' => &Constant::Euler,
-                        b'G' => &Constant::Catalan,
-                        b'L' => &Constant::Log2,
-                        _ => return Err(CalcError::UnknownError)
-                    };
-                    let prec = self.context.prec;
-                    let mut value = Float::with_val(prec, constant);
-                    if matches!(self.marker, Marker::RParen | Marker::Const | Marker::Fact) {
+                ch @ b'@' | ch @ b'$' => {
+                    if !matches!(self.marker, Marker::Init) {
+                        let err = "Custom prefix must be empty";
+                        return Err(CalcError::CustomAt((index+1, err)));
+                    } else {
+                        self.state = State::Custom;
+                        if ch == b'$' { action = Mutation::Modify };
+                        locat = index + 1;
+                        continue;
+                    }
+                },
+                b'=' => if matches!(self.state, State::Custom) {
+                    if matches!(self.marker, Marker::RParen) {
+                        expression = Some(&bytes[index+1..]);
+                        break;
+                    } else if matches!(self.marker, Marker::Char) {
+                        let name = &bytes[locat..index];
+                        let find = self.environ.functions.get(name).is_some();
+                        if matches!(action, Mutation::Insert) && find {
+                            let err = "Variable name already exists.";
+                            return Err(CalcError::CustomAt((index+1, err)));
+                        } else {
+                            variable = Some(name);
+                            self.environ.variables.insert(name.to_vec(), VarEntry::Unset);
+                            expression = Some(&bytes[index+1..]);
+                            break;
+                        }
+                    } else {
+                        return Err(CalcError::SyntaxError(index+1));
+                    }
+                } else {
+                    return self.finish(bytes, params, locat, index);
+                },
+                b':' => if matches!(action, Mutation::Modify) {
+                    let del_name = &bytes[index+1..];
+                    let del_type = &bytes[locat..index];
+                    if matches!(del_type, b"var") {
+                        if self.environ.variables.remove(del_name).is_some() {
+                            let key = str::from_utf8(del_name).unwrap();
+                            let info = format!("Removed variable ${}", key);
+                            self.reset(); return Ok(Flow::Info(info));
+                        } else {
+                            return Err(CalcError::UndefinedVariable((index+1, bytes.len())));
+                        }
+                    } else if matches!(del_type, b"fn" | b"fun" | b"func") {
+                        if self.environ.functions.remove(del_name).is_some() {
+                            let key = str::from_utf8(del_name).unwrap();
+                            let info = format!("Removed function ${}()", key);
+                            self.reset(); return Ok(Flow::Info(info));
+                        } else {
+                            return Err(CalcError::UndefinedFunction((index+1, bytes.len())));
+                        }
+                    } else {
+                        let err = "Undefined deletion type";
+                        return Err(CalcError::CustomAt((index+1, err)));
+                    }
+                } else {
+                    let err = "Only the $ prefix allows remove operations";
+                    return Err(CalcError::CustomAt((index+1, err)));
+                },
+                ch @ b'P' | ch @ b'Y' | ch @ b'G' | ch @ b'L' | ch @ b'E' => {
+                    if matches!(self.state, State::Custom) {
+                        let err = "Custom name conflict with constants.";
+                        return Err(CalcError::CustomAt((index+1, err)));
+                    } else if matches!(self.marker, Marker::RParen | Marker::Const | Marker::Fact) {
                         self.eval_power_first()?;
                         self.implicit_mul();
                     }
-                    if !matches!(self.marker, Marker::Func) {
-                        if matches!(self.marker, Marker::NegSub) {
-                            value.neg_assign();
+                    let mut constant = match ch {
+                        b'P' => Float::with_val(self.context.prec, &Constant::Pi),
+                        b'Y' => Float::with_val(self.context.prec, &Constant::Euler),
+                        b'G' => Float::with_val(self.context.prec, &Constant::Catalan),
+                        b'L' => Float::with_val(self.context.prec, &Constant::Log2),
+                        b'E' => Float::with_val(self.context.prec, 1.0).exp(),
+                        _ => return Err(CalcError::UnknownError)
+                    };
+                    if !matches!(self.marker, Marker::Char) {
+                        if matches!(self.marker, Marker::Negate) {
+                            constant.neg_assign();
                         } else if matches!(self.marker, Marker::Number | Marker::Sci) {
                             let ctx = &self.context;
                             self.numbers.push(extract(bytes, ctx, locat, index)?);
                             self.eval_power_first()?;
                             self.implicit_mul();
                         }
-                        self.numbers.push(value);
+                        self.numbers.push(constant);
                         self.state = State::Operand;
                         self.marker = Marker::Const;
                         locat = index + 1;
                         continue;
+                    } else {
+                        return Err(CalcError::SyntaxError(index+1));
                     }
-                    return Err(CalcError::ExpressionError(index+1));
                 },
-                _ => return Err(CalcError::OperatorUndefined(index+1)),
+                _ => return Err(CalcError::UndefinedSymbol(index+1)),
             }
         }
-        self.finish(bytes, locat, bytes.len())
+        if matches!(self.state, State::Custom) {
+            if let None = expression {
+                let err = "Invalid custom expression.";
+                Err(CalcError::CustomAt((bytes.len(), err)))
+            } else if let Some(name) = variable {
+                let var = expression.unwrap();
+                let user_val = match extract(var, &self.context, 0, var.len()) {
+                    Ok(val) => VarEntry::Value(val),
+                    Err(_) => VarEntry::Expr(Arc::from(var)),
+                };
+                if let Some(value) = self.environ.variables.get_mut(name) {
+                    *value = user_val; self.reset();
+                    return Ok(Flow::Verify(("variable", name.to_vec())));
+                } else {
+                    let err = "Custom variable name not found.";
+                    return Err(CalcError::CustomAt((bytes.len(), err)));
+                }
+            } else if let Some(name) = function {
+                let func = expression.unwrap();
+                let exprs: Vec<Bytes> = func.split(|&b| b == b'|')
+                    .map(Arc::from).collect();
+                if exprs.len() != 2 {
+                    self.environ.functions.remove(name);
+                    let err = "Custom functions require a verification case.";
+                    return Err(CalcError::CustomAt((bytes.len(), err)));
+                }
+                let (expr, info) = (exprs[0].clone(), exprs[1].clone());
+                if let Some(value) = self.environ.functions.get_mut(name) {
+                    value.expression = expr; self.reset();
+                    let name_info: Vec<u8> = [name, info.as_ref()].join(&b'|');
+                    return Ok(Flow::Verify(("function", name_info)));
+                } else {
+                    let err = "Custom function name not found.";
+                    return Err(CalcError::CustomAt((bytes.len(), err)));
+                }
+            } else {
+                let err = "Undeclared variable or function";
+                Err(CalcError::CustomAt((bytes.len(), err)))
+            }
+        } else {
+            self.finish(bytes, params, locat, bytes.len())
+        }
     }
 
-    /// Evaluates a mathematical expression and returns the raw `rug::Float` result.
+    /// Inserts or overwrites a variable with a direct `Float` value and 
+    /// returns the previous entry, if any.
+    /// **Note that this is a destructive operation**: it directly overwrites any existing
+    /// value, and if replacement fails, the existing entry is removed.
+    /// 
+    /// # Example
+    /// ```
+    /// use rug::Float;
+    /// let mut calc = Calculator::new(2560);
+    /// let var = Float::with_val(2560, 5.0);
+    /// let _ = calc.set_variable("a", var);
+    /// let _ = calc.eval("$b=5");
+    /// // Variables a and b have equal values.
+    /// ```
+
+    pub fn replace_variable<S: AsRef<[u8]>>(
+        &mut self, name: S, value: Float,
+    ) -> Option<VarEntry> {
+        let key = name.as_ref().to_vec();
+        self.environ.variables.insert(key, VarEntry::Value(value))
+    }
+
+    /// Defines a new variable with a direct `Float` value if `name` is not already present.
+    /// (This operation is safe because it checks for an existing entry first.)
+    /// 
+    /// # Example
+    /// ```
+    /// use rug::Float;
+    /// let mut calc = Calculator::new(2560);
+    /// let val = Float::with_val(2560, 5.0);
+    /// let _ = calc.set_variable("a", val);
+    /// let _ = calc.eval("@b=5");
+    /// // Variables a and b have equal values.
+    /// ```
+
+    pub fn set_variable<S: AsRef<[u8]>>(
+        &mut self, name: S, value: Float,
+    ) -> Result<Option<VarEntry>, CalcError> {
+        if self.environ.variables.get(name.as_ref()).is_none() {
+            Ok(self.replace_variable(name, value))
+        } else {
+            let err = "Variable name already exists.";
+            Err(CalcError::Custom(err))
+        }
+    }
+
+    /// Inserts or overwrites a variable from an expression or literal and 
+    /// validates expression evaluation.
+    /// **Note that this is a destructive operation**: it directly overwrites any existing
+    /// value, and if replacement fails, the existing entry is removed.
+    /// 
+    /// # Example
+    /// ```
+    /// let mut calc = Calculator::new(2560);
+    /// let var1 = calc.replace_variable_expr("a", "5").unwrap();
+    /// let var2 = calc.replace_variable_expr("b", "a+5").unwrap();
+    /// let var3 = calc.eval("$c=a+b").unwrap();
+    /// assert!(var3 == var1 + var2);
+    /// ```
+    pub fn replace_variable_expr<S: AsRef<[u8]>>(
+        &mut self, name: S, expr: S,
+    ) -> Result<Flow, CalcError> {
+        let expr = expr.as_ref();
+        let user_val = match extract(expr, &self.context, 0, expr.len()) {
+            Ok(val) => VarEntry::Value(val),
+            Err(_) => VarEntry::Expr(Arc::from(expr)),
+        };
+        let key = name.as_ref();
+        if let Some(value) = self.environ.variables.insert(key.to_vec(), user_val) {
+            if let VarEntry::Expr(_) = value {
+                let result = self.parse(name.as_ref()).map_err(|error| {
+                    self.reset(); self.remove_variable(key); error });
+                return result.map(|result| { if let Flow::Value(_) = result {
+                    let var = str::from_utf8(key).unwrap();
+                    Flow::Info(format!("Custom variable stored and validated: {}", var))
+                } else { result } });
+            } else if let VarEntry::Value(val) = value {
+                return Ok(Flow::Value(val));
+            }
+        }
+        let err = "Custom variable failed";
+        Err(CalcError::Custom(err))
+    }
+
+    /// Defines a new expression or literal variable if `name` is not already present.
+    /// (This operation is safe because it checks for an existing entry first.)
+    /// 
+    /// # Example
+    /// ```
+    /// let mut calc = Calculator::new(2560);
+    /// let var1 = calc.set_variable_expr("a", "5").unwrap();
+    /// let var2 = calc.set_variable_expr("b", "a+5").unwrap();
+    /// let var3 = calc.eval("@c=a+b").unwrap();
+    /// assert!(var3 == var1 + var2);
+    /// ```
+
+    pub fn set_variable_expr<S: AsRef<[u8]>>(
+        &mut self, name: S, expr: S,
+    ) -> Result<Flow, CalcError> {
+        if self.environ.variables.get(name.as_ref()).is_none() {
+            self.replace_variable_expr(&name, &expr)
+        } else {
+            let err = "Variable name already exists.";
+            Err(CalcError::Custom(err))
+        }
+    }
+
+    /// Inserts or overwrites a custom function and validates it with test arguments.
+    /// using `args` as sample argument values to validate the expression.
+    /// **Note that this is a destructive operation**: it directly overwrites any existing
+    /// value, and if replacement fails, the existing entry is removed.
+    /// 
+    /// # Example
+    /// ```
+    /// let mut calc = Calculator::new(2560);
+    /// let func1 = calc.replace_function("f", &["x"], &[3.0], "x+5").unwrap();
+    /// let func2 = calc.eval("$f(x)=x+5|f(3)").unwrap();
+    /// assert!(func1 == func2);
+    /// ```
+
+    pub fn replace_function<S: AsRef<[u8]>>(
+        &mut self, name: S, params: &[&str], args: &[f64], expr: S,
+    ) -> Result<Flow, CalcError> {
+        if params.len() == args.len() {
+            let args = args.iter().map(|x| x.to_string()).collect::<Vec<String>>().join(",");
+            let params = params.iter().map(|s| Arc::<[u8]>::from(s.as_bytes())).collect::<Vec<Bytes>>();
+            let func = FuncEntry::from(params, Arc::from(expr.as_ref()));
+            if let Some(_) = self.environ.functions.insert(name.as_ref().to_vec(), func) {
+                let verify = format!("{}({})", str::from_utf8(name.as_ref()).unwrap(), args);
+                let result = self.parse(verify.as_ref()).map_err(|error| {
+                    self.reset(); self.remove_function(name.as_ref()); error });
+                result.map(|result| { if let Flow::Value(_) = result {
+                    Flow::Info(format!("Custom function stored and validated: {}", verify))
+                } else { result } })
+            } else {
+                Err(CalcError::Custom("Custom variable failed"))
+            }
+        } else {
+            let err = "Argument count mismatch";
+            Err(CalcError::Custom(err))
+        }
+    }
+
+    /// Defines a new custom function if `name` is not already present.
+    /// using `args` as sample argument values to validate the expression.
+    /// (This operation is safe because it checks for an existing entry first.)
+    /// 
+    /// # Example
+    /// ```
+    /// let mut calc = Calculator::new(2560);
+    /// let func1 = calc.define_function("f", &["x"], &[3.0], "x+5").unwrap();
+    /// let func2 = calc.eval("@f(x)=x+5|f(3)").unwrap();
+    /// assert!(func1 == func2);
+    /// ```
+
+    pub fn define_function<S: AsRef<[u8]>>(
+        &mut self, name: S, params: &[&str], args: &[f64], expr: S,
+    ) -> Result<Flow, CalcError> {
+        if self.environ.functions.get(name.as_ref()).is_none() {
+            self.replace_function(&name, params, args, &expr)
+        } else {
+            let err = "Function name already exists.";
+            Err(CalcError::Custom(err))
+        }
+    }
+
+    /// Evaluates a mathematical expression after optionally stripping ASCII whitespace, 
+    /// returning the raw rug::Float result and resetting state on error.
     ///
     /// # Supported Syntax
     /// - Basic: `+`, `-`, `*`, `/`, `%`, `^`
@@ -1049,10 +1775,10 @@ impl Calculator {
     /// # Examples
     /// ```
     /// let mut calc = Calculator::new(2560);
-    /// let res = calc.run("cos(sin(P/4))").unwrap();
+    /// let res = calc.eval("cos(sin(P/4))").unwrap();
     /// ```
 
-    pub fn run<S: AsRef<[u8]>>(&mut self, expr: S) -> Result<Float, CalcError> {
+    pub fn eval<S: AsRef<[u8]>>(&mut self, expr: S) -> Result<Flow, CalcError> {
         let vec_expr: Vec<u8>;
         let new_expr = if self.filter {
             vec_expr = expr.as_ref().iter().copied()
@@ -1063,7 +1789,8 @@ impl Calculator {
         })
     }
 
-    /// Evaluates an expression and returns a formatted string.
+    /// Evaluates an expression with maximum precision enabled and formats 
+    /// numeric output to `digits` decimal places.
     ///
     /// # Arguments
     /// * `digits` - Number of decimal places to round to. Supports 1 to 10000.
@@ -1071,17 +1798,21 @@ impl Calculator {
     /// # Example
     /// ```
     /// let mut calc = Calculator::new(2560);
-    /// let s = calc.run_round("1/3", Some(5)).unwrap();
+    /// let s = calc.eval_round("1/3", Some(5)).unwrap();
     /// assert_eq!(s, "0.33333");
     /// ```
 
-    pub fn run_round<S: AsRef<[u8]>>(
+    pub fn eval_round<S: AsRef<[u8]>>(
         &mut self, expr: S, digits: Option<u32>
     ) -> Result<String, CalcError> {
         self.context.set_enable_max();
-        match self.run(expr) {
-            Ok(value) => Ok(value.to_round(digits)?),
-            Err(err) => Err(err)
+        match self.eval(expr) {
+            Ok(flow) => match flow {
+                Flow::Value(val) => Ok(val.to_round(digits)?),
+                Flow::Info(info) => Ok(info),
+                _ => Err(CalcError::UnknownError),
+            },
+            Err(err) => Err(err),
         }
     }
 }

@@ -19,7 +19,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rug_calc = "1.1.2"
+rug_calc = "2.0.0"
 ```
 
 ## 🛠️ Supported Syntax
@@ -29,10 +29,10 @@ rug_calc = "1.1.2"
 * Exponentiation (power): `^`
 * Postfix factorial operator applied to non-negative integers: `!`
 * Unlimited nesting depth for grouped expressions: `()`
-* Scientific notation: `1.23e-5`, `1.23E-5`, `1.23e+5`, `1.23E5`
-* Constant Identifiers: `P`, `Y`, `G`, `L`
+* Scientific notation: `1.23e-5`, `1.23e+5`, `1.23e5`
+* Constant Identifiers: `P`, `Y`, `G`, `L`, `E`
 * Operator Distinction: Automatically differentiates between as a negative sign and as a subtraction operator based on context. `0-5` vs. `-5`
-* Supports scientific notation: Case-insensitive `e` or `E` is supported when preceded by a digit.
+* Supports scientific notation: `e` is supported when preceded by a digit.
 * Support more permissive implicit multiplication (default: implicit multiplication takes higher precedence than explicit multiplication)
 
 ## 📚 Mathematical Function Support
@@ -46,6 +46,7 @@ To maintain parsing efficiency and avoid ambiguity with functions, constants use
 * `Y`: Euler-Mascheroni constant
 * `G`: Catalan’s constant
 * `L`: Natural logarithm of 2 (Log2)
+* `E`: Euler's number (exp(1))
 
 ## 🧠 Intelligent Sign Recognition
 One of the core strengths of `rug_calc` is its ability to distinguish between a Unary Minus (negative) and a Binary Minus (subtraction) in a single pass.
@@ -88,7 +89,7 @@ let pi_str = calc.run_round("P", Some(50)).unwrap();
 println!("Pi to 50 places: {}", pi_str);
 
 // 7. Small number formatting from scientific notation
-let small_val = calc.run_round("1E-10", Some(12)).unwrap();
+let small_val = calc.run_round("1e-10", Some(12)).unwrap();
 println!("Small value: {}", small_val); // "0.0000000001"
 ```
 
