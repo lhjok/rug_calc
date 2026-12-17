@@ -11,7 +11,8 @@ it delivers extreme accuracy and numerical stability with minimal memory overhea
 * 🧪 **Rich Mathematical Suite**: Supports **Supports over 60 built-in functions**, including advanced Trigonometry, Gamma, Zeta, Airy, and Error functions.
 * 🔭 **Scientific Constants**: Instant, high-precision access to fundamental constants: Pi (**P**), Euler (**Y**), Catalan (**G**), and Log2 (**L**).
 * 🎨 **Smart Formatting**: Provides versatile output options, including **fixed-point rounding** and **"clean" string formatting** with support for up to 10000 decimal places.
-* 🪆 **Non-Recursive Infinite Nesting**: Fully supports arbitrarily deep nesting of parentheses, functions, and **multi-parameter** combinations, handles all valid mathematical nested structures, and fundamentally eliminates the hidden hazard of call stack overflows.
+* 🪆 **Non-Recursive Arbitrary Nesting**: Fully supports arbitrarily deep nesting of parentheses, functions, and **multi-parameter** combinations, handles all valid mathematical nested structures, and fundamentally eliminates the hidden hazard of call stack overflows.
+* 🔧 **Custom Variables & Functions**: Supports user-defined variables and functions through both Rust APIs and mathematical expressions, with explicit definition and replacement operations.
 * 🛡️ **Robust Stability**: Designed for applications requiring **extreme numerical stability** and graceful error handling over panics.
 
 ## 🚀 Quick Start
@@ -246,7 +247,7 @@ One of the core strengths of `rug_calc` is its ability to distinguish between a 
 * Scientific Notation Integration: It seamlessly recognizes signs within exponents (e.g., `-1e-10`) without breaking the mathematical flow.
 
 ## 💡 Example Usage
-The following example demonstrates how to use.
+The following example demonstrates how to use the calculator.
 
 ```rust
 use rug_calc::Calculator;
@@ -269,10 +270,10 @@ let cos_sin_pi_4 = calc.run("cos(sin(P/4))").unwrap();
 let atan2 = calc.run("atan2(3.0, -4.0)").unwrap();
 
 // 4. Mixing Scientific Notation with Special Constants
-// Calculates: 5.0*10^12 divided by Euler's constant (Y)
+// Calculates: 5.0*10^12 divided by Euler-Mascheroni constant
 let mixed_result = calc.run("5.0e+12/Y").unwrap();
 
-// 5. Infinitely nested scientific computing
+// 5. Deeply Nested Mathematical Expressions
 let expr = "8*6-(cos(6-3*(6/P^2-6)*3)+5)/Y*8";
 let complex = calc.run(expr).unwrap();
 
