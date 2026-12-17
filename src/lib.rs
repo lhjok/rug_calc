@@ -1636,7 +1636,7 @@ impl Calculator {
     pub fn set_variable<S: AsRef<[u8]>>(
         &mut self, name: S, value: Float,
     ) -> Result<Option<VarEntry>, CalcError> {
-        if self.environ.variables.get(name.as_ref()).is_none() {
+        if self.has_variable(name.as_ref()) {
             Ok(self.replace_variable(name, value))
         } else {
             let err = "Variable name already exists.";
@@ -1698,7 +1698,7 @@ impl Calculator {
     pub fn set_variable_expr<S: AsRef<[u8]>>(
         &mut self, name: S, expr: S,
     ) -> Result<Flow, CalcError> {
-        if self.environ.variables.get(name.as_ref()).is_none() {
+        if self.has_variable(name.as_ref()) {
             self.replace_variable_expr(&name, &expr)
         } else {
             let err = "Variable name already exists.";
@@ -1754,7 +1754,7 @@ impl Calculator {
     pub fn define_function<S: AsRef<[u8]>>(
         &mut self, name: S, params: &[&str], args: &[f64], expr: S,
     ) -> Result<Flow, CalcError> {
-        if self.environ.functions.get(name.as_ref()).is_none() {
+        if self.has_function(name.as_ref()) {
             self.replace_function(&name, params, args, &expr)
         } else {
             let err = "Function name already exists.";
