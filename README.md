@@ -227,7 +227,7 @@ let function = calc.get_function("f");
 let removed = calc.remove_function("f");
 
 // Remove all custom functions.
-calc.clear_function();
+calc.clear_functions();
 ```
 
 `get_function()` returns a reference to a `FuncEntry`, containing the function's parameter names and expression.

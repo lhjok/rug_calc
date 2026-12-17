@@ -222,7 +222,7 @@
 //! let removed = calc.remove_function("f");
 //! 
 //! // Remove all custom functions.
-//! calc.clear_function();
+//! calc.clear_functions();
 //! ```
 //! 
 //! `get_function()` returns a reference to a `FuncEntry`, containing the function's parameter names and expression.
@@ -1028,12 +1028,12 @@ impl Calculator {
     }
 
     /// Returns a reference to the variable entry associated with `name`, if it exists.
-    pub fn get_variable(&mut self, name: &[u8]) -> Option<&VarEntry> {
+    pub fn get_variable(&self, name: &[u8]) -> Option<&VarEntry> {
         self.environ.variables.get(name)
     }
 
     /// Returns a reference to the function entry associated with `name`, if it exists.
-    pub fn get_function(&mut self, name: &[u8]) -> Option<&FuncEntry> {
+    pub fn get_function(&self, name: &[u8]) -> Option<&FuncEntry> {
         self.environ.functions.get(name)
     }
 
@@ -1066,12 +1066,12 @@ impl Calculator {
     }
 
     /// Checks whether a variable with the given `name` is defined in the environment.
-    pub fn has_variable(&mut self, name: &[u8]) -> bool {
+    pub fn has_variable(&self, name: &[u8]) -> bool {
         self.environ.variables.contains_key(name)
     }
 
     /// Checks whether a function with the given `name` is defined in the environment.
-    pub fn has_function(&mut self, name: &[u8]) -> bool {
+    pub fn has_function(&self, name: &[u8]) -> bool {
         self.environ.functions.contains_key(name)
     }
 
@@ -1081,7 +1081,7 @@ impl Calculator {
     }
 
     /// Removes all custom functions from the environment.
-    pub fn clear_function(&mut self) {
+    pub fn clear_functions(&mut self) {
         self.environ.functions.clear()
     }
 
