@@ -41,8 +41,8 @@
 //! * `P`: Pi constant
 //! * `Y`: Euler-Mascheroni constant
 //! * `G`: Catalan’s constant
-//! * `L`: Natural logarithm of 2 (Log2)
-//! * `E`: Euler's number (exp(1))
+//! * `L`: Natural logarithm of 2 `Log2`
+//! * `E`: Euler's number `exp(1)`
 //!
 //! ## Custom Variables
 //! 
@@ -1817,8 +1817,6 @@ impl Calculator {
 
     /// Inserts or overwrites a variable with a direct `Float` value and 
     /// returns the previous entry, if any.
-    /// **Note that this is a destructive operation**: it directly overwrites any existing
-    /// value, and if replacement fails, the existing entry is removed.
     /// 
     /// # Example
     /// ```
@@ -1863,8 +1861,8 @@ impl Calculator {
 
     /// Inserts or overwrites a variable from an expression or literal and 
     /// validates expression evaluation.
-    /// **Note that this is a destructive operation**: it directly overwrites any existing
-    /// value, and if replacement fails, the existing entry is removed.
+    /// **Note:** If an entry with the same key already exists, it will be overwritten.
+    /// If validation fails, the operation rolls back and the existing entry is preserved.
     /// 
     /// # Example
     /// ```
@@ -1928,8 +1926,8 @@ impl Calculator {
 
     /// Inserts or overwrites a custom function and validates it with test arguments.
     /// using `args` as sample argument values to validate the expression.
-    /// **Note that this is a destructive operation**: it directly overwrites any existing
-    /// value, and if replacement fails, the existing entry is removed.
+    /// **Note:** If an entry with the same key already exists, it will be overwritten.
+    /// If validation fails, the operation rolls back and the existing entry is preserved.
     /// 
     /// # Example
     /// ```
