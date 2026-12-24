@@ -17,6 +17,8 @@
 //!     and fundamentally eliminates the hidden hazard of call stack overflows.
 //! * **Custom Variables & Functions**: Supports user-defined variables and functions through both Rust 
 //!     APIs and mathematical expressions, with explicit definition and replacement operations.
+//! * **Conditional Expressions**: Supports the C-style ternary operator (`cond ? true_expr : false_expr`) and 
+//!     the functional form `if(cond, true_expr, false_expr)`. Both forms support arbitrary nesting.
 //!
 //! ## Supported Syntax
 //! `rug_calc` utilizes a state-machine parser to handle complex mathematical structures without recursion:
@@ -30,6 +32,9 @@
 //! * Operator Distinction: Automatically distinguishes between unary negation and binary subtraction based on context. `0-5` vs. `-5`
 //! * Supports scientific notation: `e` is supported when preceded by a digit.
 //! * Supports permissive implicit multiplication (default: implicit multiplication takes higher precedence than explicit multiplication)
+//! * Conditional (ternary) operator: `cond ? true_expr : false_expr`
+//! * Conditional function: `if(cond, true_expr, false_expr)`
+//! * Both forms support arbitrary nesting
 //!
 //! ## Mathematical Function Support
 //! `rug_calc` provides a comprehensive suite of arbitrary-precision functions powered by the MPFR library.
@@ -235,6 +240,43 @@
 //! - Custom functions require sample arguments when defined through Rust methods. These arguments are used to validate the function expression.
 //! - The number of sample arguments must match the number of declared parameters.
 //! - Custom definitions are stored in the calculator instance and can be reused in subsequent expressions.
+//! 
+//! ## Conditional Expressions
+//! `rug_calc` supports conditional evaluation in two equivalent forms. Both support arbitrary nesting and can be mixed freely.
+//! 
+//! ### Ternary Operator
+//! * Only the selected branch is evaluated (short-circuit style semantics for the chosen path).
+//! * Nesting is fully supported.
+//! 
+//! ```rust
+//! // Create calculator instance
+//! let mut calc = Calculator::new(2560);
+//! calc.set_filter(true);  // Enable whitespace filtering
+//! 
+//! // Basic usage
+//! let cond1 = calc.eval("5>3?10:20").unwrap();
+//! 
+//! // Nested ternary
+//! let cond2 = calc.eval("6>5?(5>6?8:7):3").unwrap();
+//! ```
+//! 
+//! ### IF Function
+//! * This is functionally equivalent to the ternary operator and is often more readable for nested conditions.
+//! 
+//! ```rust
+//! // Create calculator instance
+//! let mut calc = Calculator::new(2560);
+//! calc.set_filter(true);  // Enable whitespace filtering
+//! 
+//! // Basic usage
+//! let cond1 = calc.eval("if(5>3,10,20)").unwrap();
+//! 
+//! // Nested if
+//! let cond2 = calc.eval("if(6>5,if(5>6,8,7),3)").unwrap();
+//! 
+//! // Mixing ternary and if
+//! let cond3 = calc.eval("if(6>5,5>6?8:7,3)").unwrap();
+//! ```
 //! 
 //! ## Intelligent Sign Recognition
 //! One of the core strengths of `rug_calc` is its ability to distinguish between a Unary Minus (negative) and a Binary Minus (subtraction) in a single pass.
